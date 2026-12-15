@@ -2835,6 +2835,13 @@ err(
     span { loc = "expr:Expr", message = "unexpected form for 'enum' tag value expression" }
 )
 
+warning(
+    "enum-case-value-overflow",
+    32004,
+    "enum case value overflow",
+    span { loc = "decl:Decl", message = "implicit value of enum case '~decl' overflows tag type '~tagType:Type'" }
+)
+
 -- 303xx: interfaces and associated types
 
 err(
