@@ -2506,6 +2506,22 @@ IntVal* SemanticsVisitor::tryConstantFoldExpr(
     {
         auto opName = funcDeclRef.getName();
 
+        // Comparisons, division and right shifts differ between signed and
+        // unsigned 64-bit values, so they follow the type of the operands.
+        bool isUnsignedOperand = false;
+        if (argCount > 0)
+        {
+            if (auto operandType =
+                    as<BasicExpressionType>(getArg(invokeExpr, 0).getExpr()->type.type))
+            {
+                auto operandFlags = BaseTypeInfo::getInfo(operandType->getBaseType()).flags;
+                isUnsignedOperand = (operandFlags & BaseTypeInfo::Flag::Integer) &&
+                                    !(operandFlags & BaseTypeInfo::Flag::Signed);
+            }
+        }
+        const auto unsignedArg0 = static_cast<uint64_t>(argCount > 0 ? constArgVals[0] : 0);
+        const auto unsignedArg1 = static_cast<uint64_t>(argCount > 1 ? constArgVals[1] : 0);
+
         // handle binary operators
         if (opName == getName("-"))
         {
@@ -2559,30 +2575,35 @@ IntVal* SemanticsVisitor::tryConstantFoldExpr(
         CASE_UINT(==);
 #undef CASE_UINT
 
-        // Signed comparison operators (uint64_t cast would break e.g. (-1 < 0))
+        // Comparison operators: signed unless the operands are unsigned, since a
+        // uint64_t cast would break e.g. (-1 < 0)
         else if (opName == getName(">="))
         {
             if (argCount != 2)
                 return nullptr;
-            resultValue = constArgVals[0] >= constArgVals[1];
+            resultValue = isUnsignedOperand ? unsignedArg0 >= unsignedArg1
+                                            : constArgVals[0] >= constArgVals[1];
         }
         else if (opName == getName("<="))
         {
             if (argCount != 2)
                 return nullptr;
-            resultValue = constArgVals[0] <= constArgVals[1];
+            resultValue = isUnsignedOperand ? unsignedArg0 <= unsignedArg1
+                                            : constArgVals[0] <= constArgVals[1];
         }
         else if (opName == getName("<"))
         {
             if (argCount != 2)
                 return nullptr;
-            resultValue = constArgVals[0] < constArgVals[1];
+            resultValue =
+                isUnsignedOperand ? unsignedArg0 < unsignedArg1 : constArgVals[0] < constArgVals[1];
         }
         else if (opName == getName(">"))
         {
             if (argCount != 2)
                 return nullptr;
-            resultValue = constArgVals[0] > constArgVals[1];
+            resultValue =
+                isUnsignedOperand ? unsignedArg0 > unsignedArg1 : constArgVals[0] > constArgVals[1];
         }
 
         // Shift operators: guard negative count (UB), use modulo for width
@@ -2608,10 +2629,18 @@ IntVal* SemanticsVisitor::tryConstantFoldExpr(
             const auto shiftCount =
                 static_cast<std::make_unsigned_t<IRIntegerValue>>(constArgVals[1]) %
                 std::numeric_limits<std::make_unsigned_t<IRIntegerValue>>::digits;
-            resultValue = constArgVals[0] >> shiftCount;
+            resultValue = isUnsignedOperand ? IntegerLiteralValue(unsignedArg0 >> shiftCount)
+                                            : constArgVals[0] >> shiftCount;
         }
         // binary operators with chance of divide-by-zero
         // TODO: issue a suitable error in that case
+        else if (isUnsignedOperand && (opName == getName("/") || opName == getName("%")))
+        {
+            if (argCount != 2 || !unsignedArg1)
+                return nullptr;
+            resultValue = IntegerLiteralValue(
+                opName == getName("/") ? unsignedArg0 / unsignedArg1 : unsignedArg0 % unsignedArg1);
+        }
 #define CASE(OP)                                          \
     else if (opName == getName(#OP)) do                   \
     {                                                     \
