@@ -2641,7 +2641,13 @@ IntVal* SemanticsVisitor::tryConstantFoldExpr(
         }
     }
 
-    IntVal* result = m_astBuilder->getIntVal(invokeExpr.getExpr()->type.type, resultValue);
+    // The operation was done in 64 bits; reduce the result to its own type,
+    // as the target computes it (`~0u` is 0xFFFFFFFF, not -1).
+    auto resultType = invokeExpr.getExpr()->type.type;
+    IntVal* result = m_astBuilder->getIntVal(resultType, resultValue);
+    if (auto reducedResult =
+            as<IntVal>(TypeCastIntVal::tryFoldImpl(m_astBuilder, resultType, result, getSink())))
+        return reducedResult;
     return result;
 }
 
