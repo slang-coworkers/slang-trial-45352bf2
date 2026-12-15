@@ -9331,12 +9331,10 @@ static Expr* parsePrefixExpr(Parser* parser)
 
                 IntegerLiteralValue value = _foldIntegerPrefixOp(tokenType, newLiteral->value);
 
-                // Need to get the basic type, so we can fit to underlying type
-                if (auto basicExprType = as<BasicExpressionType>(intLit->type.type))
-                {
-                    value =
-                        _fixIntegerLiteral(basicExprType->getBaseType(), value, nullptr, nullptr);
-                }
+                // Fit the value to the literal's type. The type itself is not
+                // set until checking, but the suffix type is known here.
+                if (intLit->suffixType != BaseType::Void)
+                    value = _fixIntegerLiteral(intLit->suffixType, value, nullptr, nullptr);
 
                 newLiteral->value = value;
                 return newLiteral;
