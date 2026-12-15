@@ -11656,6 +11656,46 @@ void SemanticsDeclBodyVisitor::visitEnumDecl(EnumDecl* decl)
     // For any enum case that didn't provide an explicit
     // tag value, derived an appropriate tag value.
     IntegerLiteralValue defaultTag = isEnumFlags ? 1 : 0;
+
+    // Tag values are tracked in 64 bits, but a case only holds what
+    // fits in `tagType`: the low bits of an integer (sign-extended when
+    // signed), or whether a `bool` is nonzero. `defaultTag` is kept as
+    // the value the previous case holds, so a step past the end of the
+    // range wraps around just as the generated code does. The masks are
+    // zero if `tagType` has no known size.
+    //
+    UInt64 tagBitMask = 0;
+    UInt64 tagHighBit = 0;
+    bool isTagSigned = false;
+    bool isBoolTag = false;
+    if (auto basicTagType = as<BasicExpressionType>(tagType))
+    {
+        auto tagBaseType = basicTagType->getBaseType();
+        isBoolTag = tagBaseType == BaseType::Bool;
+        if (int tagBitSize = isBoolTag ? 1 : getMaximumTypeBitSize(basicTagType))
+        {
+            tagHighBit = UInt64(1) << (tagBitSize - 1);
+            tagBitMask = tagHighBit | (tagHighBit - 1);
+            isTagSigned =
+                (BaseTypeInfo::getInfo(tagBaseType).flags & BaseTypeInfo::Flag::Signed) != 0;
+        }
+    }
+    auto getHeldTagValue = [&](UInt64 value) -> IntegerLiteralValue
+    {
+        if (isBoolTag)
+            return value != 0;
+        if (tagBitMask)
+        {
+            value &= tagBitMask;
+            if (isTagSigned && (value & tagHighBit))
+                value |= ~tagBitMask;
+        }
+        return IntegerLiteralValue(value);
+    };
+    const IntegerLiteralValue maxTagValue =
+        isTagSigned ? IntegerLiteralValue(tagHighBit - 1) : getHeldTagValue(tagBitMask);
+    bool defaultTagOverflowed = false;
+
     for (auto caseDecl : decl->getMembersOfType<EnumCaseDecl>())
     {
         if (auto explicitTagValExpr = caseDecl->tagExpr)
@@ -11671,7 +11711,7 @@ void SemanticsDeclBodyVisitor::visitEnumDecl(EnumDecl* decl)
                 caseDecl->tagVal = explicitTagVal;
                 if (auto constIntVal = as<ConstantIntVal>(explicitTagVal))
                 {
-                    defaultTag = constIntVal->getValue();
+                    defaultTag = getHeldTagValue(UInt64(constIntVal->getValue()));
                 }
                 else
                 {
@@ -11692,6 +11732,11 @@ void SemanticsDeclBodyVisitor::visitEnumDecl(EnumDecl* decl)
         {
             // This tag has no initializer, so it should use
             // the default tag value we are tracking.
+            if (defaultTagOverflowed)
+            {
+                getSink()->diagnose(
+                    Diagnostics::EnumCaseValueOverflow{.tagType = tagType, .decl = caseDecl});
+            }
             IntegerLiteralExpr* tagValExpr = m_astBuilder->create<IntegerLiteralExpr>();
             tagValExpr->loc = caseDecl->loc;
             tagValExpr->type = QualType(tagType);
@@ -11703,14 +11748,24 @@ void SemanticsDeclBodyVisitor::visitEnumDecl(EnumDecl* decl)
         // Default tag for the next case will be one more than
         // for the most recent case.
         //
+        // The step is done on the unsigned bit pattern, because
+        // overflowing a signed 64-bit value is undefined behavior.
+        //
         if (!isEnumFlags)
-            defaultTag++;
+        {
+            defaultTagOverflowed = tagBitMask && defaultTag == maxTagValue;
+            defaultTag = getHeldTagValue(UInt64(defaultTag) + 1);
+        }
         else
         {
+            // The shift loses a flag when the highest bit is set; that
+            // bit itself is a valid flag even when `tagType` is signed.
+            //
+            defaultTagOverflowed = (UInt64(defaultTag) & tagHighBit) != 0;
             if (defaultTag == 0)
                 defaultTag = 1;
             else
-                defaultTag <<= 1;
+                defaultTag = getHeldTagValue(UInt64(defaultTag) << 1);
         }
     }
 }

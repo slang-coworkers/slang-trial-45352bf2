@@ -379,6 +379,7 @@ An optional trailing comma may terminate the lis of cases.
 A _case declaration_ consists of the name of the case, along with an optional initial-value expression that specifies the _tag value_ for that case.
 If the first case declaration in the body elides an initial-value expression, the value `0` is used for the tag value.
 If any other case declaration elides an initial-value expressions, its tag value is one greater than the tag value of the immediately preceding case declaration.
+If the tag type cannot represent that value, the compiler reports a warning, and the case holds the value converted to the tag type (an integer tag value wraps around).
 
 An enumeration case is referred to as if it were a `static` member of the enumeration type (e.g., `Color.Red`).
 
